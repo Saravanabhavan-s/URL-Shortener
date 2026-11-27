@@ -76,6 +76,11 @@ addColumnIfMissing("created_at", "INTEGER");
 addColumnIfMissing("click_count", "INTEGER NOT NULL DEFAULT 0");
 addColumnIfMissing("expires_at", "INTEGER");
 
+// Indexing for faster lookups
+db.exec(
+  "CREATE INDEX IF NOT EXISTS idx_urls_long_url ON urls(long_url, expires_at)",
+);
+
 // randomCode: makes a random 6-character short code (letters + digits) using base 36.
 // Two links can get the same code (collision) - the PRIMARY KEY catches that when we insert.
 function randomCode() {
@@ -212,11 +217,9 @@ app.get("/:code", async (req, res) => {
     }
     pendingClicks.set(
       req.params.code,
-      pendingClicks.get(req.params.code) || 0 + 1,
+      (pendingClicks.get(req.params.code) || 0) + 1,
     );
-    // db.prepare(
-    //   "UPDATE urls set click_count = click_count + 1 Where code = ?",
-    // ).run(req.params.code);
+
     res.redirect(302, entry.longUrl);
   } catch (err) {
     console.log(err);
@@ -235,7 +238,10 @@ app.get("/stats/:code", (req, res) => {
     )
     .get(req.params.code);
   if (!row) return res.status(404).json({ error: "Short link not found" });
-  return res.json(row);
+  return res.json({
+    ...row,
+    click_count: row.click_count + (pendingClicks.get(req.params.code) || 0),
+  });
 });
 
 const PORT = process.env.PORT || 3000;

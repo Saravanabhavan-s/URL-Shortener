@@ -8,3 +8,4 @@ schema.js
 loadtest.js
 loadget.js
 estimate.js
+*-play.js
