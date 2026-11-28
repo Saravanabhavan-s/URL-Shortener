@@ -18,7 +18,7 @@ app.use((req, res, next) => {
   });
   next();
 });
-const db = new DatabaseSync("urls.db");
+const db = new DatabaseSync(process.env.DB_FILE || "urls.db");
 db.exec(
   "CREATE TABLE IF NOT EXISTS urls(code Text Primary Key, long_url text not null)",
 );
