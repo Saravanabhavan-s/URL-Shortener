@@ -5,6 +5,7 @@ const app = express();
 const cache = new LRUCache(Number(process.env.CACHE_SIZE) || 1000);
 const ALIAS_RE = /^[a-zA-Z0-9_-]{3,20}$/;
 const RESERVED = ["shorten", "stats", "health"];
+const CACHE_MODE = process.env.CACHE_MODE || "invalidate";
 // pendingClicks = the "tea master's hand tally": code -> clicks counted in memory but not yet written to the DB.
 const pendingClicks = new Map();
 
@@ -244,5 +245,43 @@ app.get("/stats/:code", (req, res) => {
   });
 });
 
+app.delete("/:code", (req, res) => {
+  const query = `DELETE FROM urls WHERE code = ?`;
+  const result = db.prepare(query).run(req.params.code);
+  if (result.changes === 0) {
+    cache.delete(req.params.code);
+    pendingClicks.delete(req.params.code);
+    return res.status(404).json({ error: "Not found" });
+  }
+  cache.delete(req.params.code);
+  pendingClicks.delete(req.params.code);
+  return res.status(204).end();
+});
+
+app.put("/:code", (req, res) => {
+  const { url } = req.body;
+  if (!url) {
+    return res.status(400).json({ error: "url is required" });
+  }
+  const row = db
+    .prepare("SELECT expires_at FROM urls WHERE code = ?")
+    .get(req.params.code);
+  if (!row) {
+    return res.status(404).json({ error: "Not found" });
+  }
+
+  db.prepare("UPDATE urls SET long_url = ? WHERE code = ?").run(
+    url,
+    req.params.code,
+  );
+
+  if (CACHE_MODE === "writethrough") {
+    cache.set(req.params.code, { longUrl: url, expiresAt: row.expires_at });
+  } else {
+    cache.delete(req.params.code);
+  }
+
+  return res.json({ ok: true });
+});
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log("Server running on port " + PORT));
