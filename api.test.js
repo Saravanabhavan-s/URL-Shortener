@@ -131,3 +131,47 @@ test("10. stats shows 200 and click_count equals the hits made", async () => {
   assert.strictEqual(s.status, 200);
   assert.strictEqual(s.body.click_count, 3);
 });
+
+test("11. DELETE removes a link, even if it was cached", async () => {
+  const made = await shorten({ url: "https://example.com/t11" });
+  assert.strictEqual((await open(made.code)).status, 302); // fills the cache
+  const del = await fetch(`${BASE}/${made.code}`, { method: "DELETE" });
+  assert.strictEqual(del.status, 204);
+  assert.strictEqual((await open(made.code)).status, 404); // must NOT be stale
+  const again = await fetch(`${BASE}/${made.code}`, { method: "DELETE" });
+  assert.strictEqual(again.status, 404); // already gone
+});
+
+test("12. PUT changes where a cached link points", async () => {
+  const made = await shorten({ url: "https://example.com/t12-old" });
+  assert.strictEqual(
+    (await open(made.code)).location,
+    "https://example.com/t12-old",
+  );
+  const put = await fetch(`${BASE}/${made.code}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: "https://example.com/t12-new" }),
+  });
+  assert.strictEqual(put.status, 200);
+  assert.strictEqual(
+    (await open(made.code)).location,
+    "https://example.com/t12-new",
+  );
+});
+
+test("13. PUT: missing url gives 400, unknown code gives 404", async () => {
+  const made = await shorten({ url: "https://example.com/t13" });
+  const noBody = await fetch(`${BASE}/${made.code}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.strictEqual(noBody.status, 400);
+  const unknown = await fetch(`${BASE}/nope123`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: "https://example.com/x" }),
+  });
+  assert.strictEqual(unknown.status, 404);
+});

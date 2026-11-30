@@ -249,8 +249,8 @@ app.delete("/:code", (req, res) => {
   const query = `DELETE FROM urls WHERE code = ?`;
   const result = db.prepare(query).run(req.params.code);
   if (result.changes === 0) {
-    cache.delete(req.params.code);
-    pendingClicks.delete(req.params.code);
+    // cache.delete(req.params.code);
+    // pendingClicks.delete(req.params.code);
     return res.status(404).json({ error: "Not found" });
   }
   cache.delete(req.params.code);
