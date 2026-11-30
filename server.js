@@ -8,7 +8,7 @@ const RESERVED = ["shorten", "stats", "health"];
 const CACHE_MODE = process.env.CACHE_MODE || "invalidate";
 // pendingClicks = the "tea master's hand tally": code -> clicks counted in memory but not yet written to the DB.
 const pendingClicks = new Map();
-
+const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS) || 60000;
 app.use(express.json());
 // Logging middleware: runs for every request. When the response finishes, prints method, url, status code and time taken (ms).
 // next() passes the request on to the next handler.
@@ -117,7 +117,7 @@ async function findUrl(code) {
     .get(code);
   if (!row) return null;
   const entry = { longUrl: row.long_url, expiresAt: row.expires_at };
-  cache.set(code, entry);
+  cache.set(code, entry, CACHE_TTL_MS);
   return entry;
 }
 
@@ -276,7 +276,11 @@ app.put("/:code", (req, res) => {
   );
 
   if (CACHE_MODE === "writethrough") {
-    cache.set(req.params.code, { longUrl: url, expiresAt: row.expires_at });
+    cache.set(
+      req.params.code,
+      { longUrl: url, expiresAt: row.expires_at },
+      CACHE_TTL_MS,
+    );
   } else {
     cache.delete(req.params.code);
   }

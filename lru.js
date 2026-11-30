@@ -6,6 +6,7 @@ class Node {
     this.val = value;
     this.next = null;
     this.prev = null;
+    this.expiry = null;
   }
 }
 
@@ -42,6 +43,11 @@ class LRUCache {
   get(key) {
     if (this.cache.has(key)) {
       let node = this.cache.get(key);
+      if (node.expiry !== null && Date.now() > node.expiry) {
+        this.remove(node);
+        this.cache.delete(key);
+        return undefined;
+      }
       this.remove(node);
       this.insert(node);
       return node.val;
@@ -51,7 +57,7 @@ class LRUCache {
 
   // set: adds or updates a key and makes it most recently used.
   // If the cache is now over its limit, evicts the least recently used node (the one after the left dummy) from both the list and the Map.
-  set(key, value) {
+  set(key, value, ttlMs) {
     let node;
     if (this.cache.has(key)) {
       node = this.cache.get(key);
@@ -61,6 +67,8 @@ class LRUCache {
       node = new Node(key, value);
       this.cache.set(key, node);
     }
+
+    node.expiry = ttlMs ? Date.now() + ttlMs : null;
     this.insert(node);
     if (this.cache.size > this.limit) {
       const lru = this.left.next;
