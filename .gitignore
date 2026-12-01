@@ -1,14 +1,9 @@
+# dependencies
 /node_modules
-links.json
-urls.db
-sql-play.js
-schema.js
+
+# databases and generated data
 *.db
-*-test.js
-loadtest.js
-loadget.js
-estimate.js
-*-play.js
-*try-hash.js
-collision.js
-loadtest2.js
+links.json
+
+# private experiments and load tests (scripts/ holds my practice code, not part of the app)
+/scripts/

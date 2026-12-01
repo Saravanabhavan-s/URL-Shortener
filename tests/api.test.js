@@ -1,11 +1,12 @@
 // Regression tests for the URL shortener.
-// Run: node --test api.test.js
+// Run: npm test   (or: node --test tests/api.test.js)
 // The server is started by this file on port 3999 with an in-memory database,
 // so your real urls.db is never touched.
 
 const { test, before, after } = require("node:test");
 const assert = require("node:assert");
 const { spawn } = require("node:child_process");
+const path = require("node:path");
 
 const PORT = 3999;
 const BASE = `http://localhost:${PORT}`;
@@ -43,7 +44,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 before(async () => {
   // start the real server, on its own port, with a throwaway in-memory DB
-  server = spawn("node", ["server.js"], {
+  server = spawn("node", [path.join(__dirname, "..", "src", "server.js")], {
     env: { ...process.env, PORT: String(PORT), DB_FILE: ":memory:" },
   });
   await sleep(800); // give it time to start listening

@@ -6,7 +6,7 @@ class Node {
     this.val = value;
     this.next = null;
     this.prev = null;
-    this.expiry = null;
+    this.expiry = null; // moment (ms since 1970) after which this entry counts as expired; null = never expires
   }
 }
 
@@ -40,6 +40,7 @@ class LRUCache {
   }
 
   // get: returns the value and marks the key as most recently used (remove + insert). Returns undefined on a miss.
+  // An entry past its expiry is removed from the list AND the Map and reported as a miss (lazy expiry: checked only when asked for).
   get(key) {
     if (this.cache.has(key)) {
       let node = this.cache.get(key);
@@ -55,7 +56,8 @@ class LRUCache {
     return undefined;
   }
 
-  // set: adds or updates a key and makes it most recently used.
+  // set: adds or updates a key and makes it most recently used. ttlMs (optional) = how long the entry may live; the expiry is
+  // (re)set on every set, for new and existing keys alike.
   // If the cache is now over its limit, evicts the least recently used node (the one after the left dummy) from both the list and the Map.
   set(key, value, ttlMs) {
     let node;
@@ -77,6 +79,7 @@ class LRUCache {
     }
   }
 
+  // delete: removes one key from BOTH the list and the Map (they must always agree). Returns true if it was there, false if not.
   delete(key) {
     if (!this.cache.has(key)) {
       return false;

@@ -1,19 +1,55 @@
+// ======================================================================
+// 1. IMPORTS
+// ======================================================================
+
 const express = require("express");
 const { DatabaseSync } = require("node:sqlite");
-const LRUCache = require("./lru");
-const app = express();
-const cache = new LRUCache(Number(process.env.CACHE_SIZE) || 1000);
-const ALIAS_RE = /^[a-zA-Z0-9_-]{3,20}$/;
-const RESERVED = ["shorten", "stats", "health"];
+const LRUCache = require("./lru"); // our own LRU cache (hash map + doubly linked list)
+const { hashCode } = require("./codes"); // sha256 -> base62 short code
+
+// ======================================================================
+// 2. CONFIGURATION (every setting can be overridden with an environment variable)
+// ======================================================================
+
+const PORT = process.env.PORT || 3000;
+const DB_FILE = process.env.DB_FILE || "urls.db"; // use ":memory:" for a throwaway database (the tests do)
+const BASE_URL = process.env.BASE_URL || "http://localhost:3000"; // prefix of the short links we return
+
+// Cache settings
+const CACHE_SIZE = Number(process.env.CACHE_SIZE) || 1000; // max links kept in the LRU cache
+const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS) || 60000; // an entry may stay in the cache this long (safety net against stale data)
+// How PUT /:code keeps the cache correct:
+//   "invalidate"   -> delete the cache entry; the next read refills it (cache-aside)
+//   "writethrough" -> write the new value into the cache together with the DB
 const CACHE_MODE = process.env.CACHE_MODE || "invalidate";
-const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS) || 60000;
-const { hashCode } = require("./codes");
+
+// How short codes are made:
+//   "random" -> random characters, retry if the code is already taken
+//   "hash"   -> sha256 of the URL (same URL = same code); on a collision, retry with a salt
 const CODE_MODE = process.env.CODE_MODE || "random";
+const HASH_CODE_LENGTH = 7; // 62^7 = about 3.5 trillion possible codes
+const MAX_CODE_ATTEMPTS = 5; // how many times we try to find a free code before giving up (503)
+
+// Alias rules
+const ALIAS_RE = /^[a-zA-Z0-9_-]{3,20}$/; // 3-20 letters, digits, _ or -
+const RESERVED = ["shorten", "stats", "health"]; // words that must not be used as an alias (they clash with routes)
+
+// ======================================================================
+// 3. APP AND IN-MEMORY STATE
+// ======================================================================
+
+const app = express();
+const cache = new LRUCache(CACHE_SIZE);
 
 // pendingClicks = the "tea master's hand tally": code -> clicks counted in memory but not yet written to the DB.
 const pendingClicks = new Map();
 
-app.use(express.json());
+// ======================================================================
+// 4. MIDDLEWARE
+// ======================================================================
+
+app.use(express.json()); // parses JSON request bodies into req.body
+
 // Logging middleware: runs for every request. When the response finishes, prints method, url, status code and time taken (ms).
 // next() passes the request on to the next handler.
 app.use((req, res, next) => {
@@ -23,10 +59,41 @@ app.use((req, res, next) => {
   });
   next();
 });
-const db = new DatabaseSync(process.env.DB_FILE || "urls.db");
+
+// ======================================================================
+// 5. DATABASE (connection, table, migrations, index)
+// ======================================================================
+
+const db = new DatabaseSync(DB_FILE);
+
 db.exec(
   "CREATE TABLE IF NOT EXISTS urls(code Text Primary Key, long_url text not null)",
 );
+
+// addColumnIfMissing: safe, repeatable migration. Looks at the table's existing columns (PRAGMA table_info)
+// and runs ALTER TABLE ... ADD COLUMN only if the column is not there yet. Safe to run on every startup.
+function addColumnIfMissing(column, definition) {
+  const cols = db
+    .prepare("PRAGMA table_info(urls)")
+    .all()
+    .map((c) => c.name);
+  if (!cols.includes(column)) {
+    db.prepare(`Alter table urls add column ${column} ${definition}`).run();
+  }
+}
+
+addColumnIfMissing("created_at", "INTEGER");
+addColumnIfMissing("click_count", "INTEGER NOT NULL DEFAULT 0");
+addColumnIfMissing("expires_at", "INTEGER");
+
+// Indexing for faster lookups
+db.exec(
+  "CREATE INDEX IF NOT EXISTS idx_urls_long_url ON urls(long_url, expires_at)",
+);
+
+// ======================================================================
+// 6. CLICK BUFFER (write-behind: count in memory, save to the DB in batches)
+// ======================================================================
 
 // flushClicks: writes ALL pending click counts to the DB in ONE transaction (one disk sync instead of hundreds).
 // 1) copy the tally and clear it  2) BEGIN, add each count to click_count, COMMIT  3) on failure, ROLLBACK and put the counts back so none are lost.
@@ -65,32 +132,27 @@ function shutdown() {
 }
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
-// addColumnIfMissing: safe, repeatable migration. Looks at the table's existing columns (PRAGMA table_info)
-// and runs ALTER TABLE ... ADD COLUMN only if the column is not there yet. Safe to run on every startup.
-function addColumnIfMissing(column, definition) {
-  const cols = db
-    .prepare("PRAGMA table_info(urls)")
-    .all()
-    .map((c) => c.name);
-  if (!cols.includes(column)) {
-    db.prepare(`Alter table urls add column ${column} ${definition}`).run();
-  }
-}
 
-addColumnIfMissing("created_at", "INTEGER");
-addColumnIfMissing("click_count", "INTEGER NOT NULL DEFAULT 0");
-addColumnIfMissing("expires_at", "INTEGER");
-
-// Indexing for faster lookups
-db.exec(
-  "CREATE INDEX IF NOT EXISTS idx_urls_long_url ON urls(long_url, expires_at)",
-);
+// ======================================================================
+// 7. HELPERS
+// ======================================================================
 
 // randomCode: makes a random 6-character short code (letters + digits) using base 36.
 // Two links can get the same code (collision) - the PRIMARY KEY catches that when we insert.
+// (To force collisions while testing, temporarily return something tiny like "c" + Math.floor(Math.random() * 3).)
 function randomCode() {
-  //return "c" + Math.floor(Math.random() * 3);
   return Math.random().toString(36).substring(2, 8);
+}
+
+// makeCode: picks the short code for a URL, depending on CODE_MODE.
+// attempt = 0 on the first try. In "hash" mode a retry hashes "url#attempt" (the "#attempt" is a salt),
+// because hashing the same text again would give the same code and collide again.
+function makeCode(longUrl, attempt) {
+  if (CODE_MODE === "hash") {
+    const input = attempt === 0 ? longUrl : longUrl + "#" + attempt;
+    return hashCode(input, HASH_CODE_LENGTH);
+  }
+  return randomCode();
 }
 
 // isUniqueError: true when the DB error is "UNIQUE constraint failed", i.e. that code/alias already exists.
@@ -125,9 +187,13 @@ async function findUrl(code) {
   return entry;
 }
 
+// ======================================================================
+// 8. ROUTES (order matters: Express uses the first route that matches)
+// ======================================================================
+
 // POST /shorten: creates a short link.
 // Checks: ttlSeconds valid (400), url present (400), alias valid (400) / taken (409).
-// With no alias and no ttl, the same url reuses its never-expiring code (200). Otherwise it makes a random code, retrying up to 5 times on collision (201, else 503).
+// With no alias and no ttl, the same url reuses its never-expiring code (200). Otherwise it makes a code with makeCode() (random or hash, see CODE_MODE), retrying up to MAX_CODE_ATTEMPTS times on collision (201, else 503).
 app.post("/shorten", async (req, res) => {
   try {
     const longUrl = req.body.url;
@@ -161,7 +227,7 @@ app.post("/shorten", async (req, res) => {
         try {
           await saveUrl(alias, longUrl, expiresAt);
           return res.status(201).json({
-            shortUrl: `http://localhost:3000/${alias}`,
+            shortUrl: `${BASE_URL}/${alias}`,
           });
         } catch (err) {
           if (isUniqueError(err)) {
@@ -182,19 +248,14 @@ app.post("/shorten", async (req, res) => {
         .get(longUrl);
     }
     if (reuse) {
-      return res
-        .status(200)
-        .json({ shortUrl: `http://localhost:3000/${reuse.code}` });
+      return res.status(200).json({ shortUrl: `${BASE_URL}/${reuse.code}` });
     }
-    for (let i = 0; i < 5; i++) {
-      let code =
-        CODE_MODE === "hash"
-          ? hashCode(i === 0 ? longUrl : longUrl + "#" + i, 7)
-          : randomCode();
+    for (let i = 0; i < MAX_CODE_ATTEMPTS; i++) {
+      const code = makeCode(longUrl, i);
       try {
         await saveUrl(code, longUrl, expiresAt);
         return res.status(201).json({
-          shortUrl: `http://localhost:3000/${code}`,
+          shortUrl: `${BASE_URL}/${code}`,
         });
       } catch (err) {
         if (!isUniqueError(err)) throw err;
@@ -252,12 +313,15 @@ app.get("/stats/:code", (req, res) => {
   });
 });
 
+// DELETE /:code: removes a link. 404 if it does not exist, 204 (no body) on success.
+// Order matters: DB first, then the cache. If we cleared the cache first, another request could refill it
+// from the still-existing row and the deleted link would keep working (stale cache).
+// pendingClicks is cleared too so the click buffer does not try to update a row that is gone.
 app.delete("/:code", (req, res) => {
-  const query = `DELETE FROM urls WHERE code = ?`;
-  const result = db.prepare(query).run(req.params.code);
+  const result = db
+    .prepare("DELETE FROM urls WHERE code = ?")
+    .run(req.params.code);
   if (result.changes === 0) {
-    // cache.delete(req.params.code);
-    // pendingClicks.delete(req.params.code);
     return res.status(404).json({ error: "Not found" });
   }
   cache.delete(req.params.code);
@@ -265,6 +329,8 @@ app.delete("/:code", (req, res) => {
   return res.status(204).end();
 });
 
+// PUT /:code: changes where a link points. Body: { "url": "..." }. 400 if url is missing, 404 if the code is unknown.
+// DB first, then the cache. The cache is fixed according to CACHE_MODE (see section 2).
 app.put("/:code", (req, res) => {
   const { url } = req.body;
   if (!url) {
@@ -277,11 +343,14 @@ app.put("/:code", (req, res) => {
     return res.status(404).json({ error: "Not found" });
   }
 
+  // Only the destination changes. code, expires_at, click_count and created_at stay as they are.
   db.prepare("UPDATE urls SET long_url = ? WHERE code = ?").run(
     url,
     req.params.code,
   );
 
+  // writethrough: put the NEW value in the cache now (the next read is a hit).
+  // invalidate: just delete the old entry (the next read is a miss and refills it from the DB).
   if (CACHE_MODE === "writethrough") {
     cache.set(
       req.params.code,
@@ -294,5 +363,9 @@ app.put("/:code", (req, res) => {
 
   return res.json({ ok: true });
 });
-const PORT = process.env.PORT || 3000;
+
+// ======================================================================
+// 9. START
+// ======================================================================
+
 app.listen(PORT, () => console.log("Server running on port " + PORT));
