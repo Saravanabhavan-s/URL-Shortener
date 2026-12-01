@@ -9,3 +9,6 @@ loadtest.js
 loadget.js
 estimate.js
 *-play.js
+*try-hash.js
+collision.js
+loadtest2.js
