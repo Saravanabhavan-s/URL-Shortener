@@ -6,9 +6,13 @@ const cache = new LRUCache(Number(process.env.CACHE_SIZE) || 1000);
 const ALIAS_RE = /^[a-zA-Z0-9_-]{3,20}$/;
 const RESERVED = ["shorten", "stats", "health"];
 const CACHE_MODE = process.env.CACHE_MODE || "invalidate";
+const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS) || 60000;
+const { hashCode } = require("./codes");
+const CODE_MODE = process.env.CODE_MODE || "random";
+
 // pendingClicks = the "tea master's hand tally": code -> clicks counted in memory but not yet written to the DB.
 const pendingClicks = new Map();
-const CACHE_TTL_MS = Number(process.env.CACHE_TTL_MS) || 60000;
+
 app.use(express.json());
 // Logging middleware: runs for every request. When the response finishes, prints method, url, status code and time taken (ms).
 // next() passes the request on to the next handler.
@@ -183,7 +187,10 @@ app.post("/shorten", async (req, res) => {
         .json({ shortUrl: `http://localhost:3000/${reuse.code}` });
     }
     for (let i = 0; i < 5; i++) {
-      let code = randomCode();
+      let code =
+        CODE_MODE === "hash"
+          ? hashCode(i === 0 ? longUrl : longUrl + "#" + i, 7)
+          : randomCode();
       try {
         await saveUrl(code, longUrl, expiresAt);
         return res.status(201).json({
