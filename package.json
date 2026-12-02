@@ -13,7 +13,8 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "rate-limiter": "file:../rate-limiter"
   },
   "devDependencies": {
     "eslint": "^8.57.1",

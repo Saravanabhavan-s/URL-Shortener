@@ -45,7 +45,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 before(async () => {
   // start the real server, on its own port, with a throwaway in-memory DB
   server = spawn("node", [path.join(__dirname, "..", "src", "server.js")], {
-    env: { ...process.env, PORT: String(PORT), DB_FILE: ":memory:" },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      DB_FILE: ":memory:",
+      RATE_LIMIT_MAX: "100000",
+    },
   });
   await sleep(800); // give it time to start listening
 });
