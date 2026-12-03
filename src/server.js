@@ -6,7 +6,7 @@ const express = require("express");
 const { DatabaseSync } = require("node:sqlite");
 const LRUCache = require("./lru"); // our own LRU cache (hash map + doubly linked list)
 const { hashCode } = require("./codes"); // sha256 -> base62 short code
-const { fixedWindow } = require("rate-limiter"); // our own rate limiter package
+const { fixedWindow, tokenBucket } = require("rate-limiter"); // our own rate limiter package
 
 // ======================================================================
 // 2. CONFIGURATION (every setting can be overridden with an environment variable)
@@ -31,7 +31,10 @@ const CODE_MODE = process.env.CODE_MODE || "random";
 const HASH_CODE_LENGTH = 7; // 62^7 = about 3.5 trillion possible codes
 const MAX_CODE_ATTEMPTS = 5; // how many times we try to find a free code before giving up (503)
 const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX) || 10; // requests allowed per window, per IP
-const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_MAX) || 60000; // window length: 1 minute
+const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS) || 60000; // window length: 1 minute
+const RATE_LIMIT_MODE = process.env.RATE_LIMIT_MODE || "bucket";
+const RATE_LIMIT_REFILL_PER_SEC =
+  Number(process.env.RATE_LIMIT_REFILL_PER_SEC) || 1;
 // Alias rules
 const ALIAS_RE = /^[a-zA-Z0-9_-]{3,20}$/; // 3-20 letters, digits, _ or -
 const RESERVED = ["shorten", "stats", "health"]; // words that must not be used as an alias (they clash with routes)
@@ -51,10 +54,13 @@ const pendingClicks = new Map();
 // ======================================================================
 
 app.use(express.json()); // parses JSON request bodies into req.body
-const limiter = fixedWindow({
-  max: RATE_LIMIT_MAX,
-  windowMs: RATE_LIMIT_WINDOW_MS,
-});
+const limiter =
+  RATE_LIMIT_MODE === "fixed"
+    ? fixedWindow({ max: RATE_LIMIT_MAX, windowMs: RATE_LIMIT_WINDOW_MS })
+    : tokenBucket({
+        capacity: RATE_LIMIT_MAX,
+        refillPerSecond: RATE_LIMIT_REFILL_PER_SEC,
+      });
 // Logging middleware: runs for every request. When the response finishes, prints method, url, status code and time taken (ms).
 // next() passes the request on to the next handler.
 app.use((req, res, next) => {
